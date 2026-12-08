@@ -11,6 +11,13 @@ var log_t := 0.0
 var jump_hold := 0.0
 var was_clinging := false
 var events: Array[String] = []
+var hooked := false
+var last_throw := -10.0
+var throw_zones := [
+	[-7, 7, -108, -104],
+	[12, 16, -164, -150],
+	[30, 34, -6, 8],
+]
 
 # jump zones: [x0, x1, z0, z1]
 var jump_zones := [
@@ -27,6 +34,7 @@ var jump_zones := [
 
 func _ready() -> void:
 	process_physics_priority = -10
+	process_priority = 100
 
 func _physics_process(delta: float) -> void:
 	if c == null:
@@ -38,6 +46,15 @@ func _physics_process(delta: float) -> void:
 	if not c.control_enabled:
 		return
 	Input.action_press("accelerate")
+	if not c.is_exhausted:
+		Input.action_press("sprint")
+	else:
+		Input.action_release("sprint")
+	if not hooked:
+		hooked = true
+		c.blast_jumped.connect(func(): events.append("t=%.2f BLAST JUMP spd->%.1f" % [t, c.speed]))
+		c.exhausted.connect(func(): events.append("t=%.2f EXHAUSTED" % t))
+		c.bonked.connect(func(st: float): events.append("t=%.2f bonk %.2f spd=%.1f" % [t, st, c.speed]))
 	var p := Vector2(c.global_position.x, c.global_position.z)
 	var target: Vector2 = wp[wi]
 	var to := target - p
@@ -55,7 +72,21 @@ func _physics_process(delta: float) -> void:
 		wi = (wi + 1) % wp.size()
 	was_clinging = c.is_clinging()
 	_set_steer(steer)
+	Input.action_release("throw")
+	for z in throw_zones:
+		if p.x >= z[0] and p.x <= z[1] and p.y >= z[2] and p.y <= z[3] and t - last_throw > 1.0:
+			Input.action_press("throw")
+			last_throw = t
+			events.append("t=%.2f throw at (%.0f,%.0f) spd=%.1f" % [t, p.x, p.y, c.speed])
 	if c.grounded and jump_hold <= -0.3:
+		for n in c.get_parent().get_children():
+			if n is BurstPod and n.landed and n.bursting < 0.0:
+				var rel: Vector3 = n.global_position - c.global_position
+				var ahead := rel.dot(c.forward())
+				if ahead > 0.0 and n.fuse < 0.2:
+					_jump()
+					events.append("t=%.2f jump for pod, ahead=%.1f fuse=%.2f" % [t, ahead, n.fuse])
+
 		for z in jump_zones:
 			if p.x >= z[0] and p.x <= z[1] and p.y >= z[2] and p.y <= z[3]:
 				_jump()
@@ -69,12 +100,17 @@ func _physics_process(delta: float) -> void:
 			print("   ", e)
 		events.clear()
 
-var shot_times := [1.0, 4.5, 5.3, 6.95, 7.24, 7.6, 9.6, 14.95, 17.0]
+var shot_times := [1.0, 3.6, 6.2, 6.45, 12.6, 13.2]
 var shot_i := 0
 
 func _process(_d: float) -> void:
 	if not "--shots" in OS.get_cmdline_user_args():
 		return
+	if "--side" in OS.get_cmdline_user_args():
+		var cam := get_viewport().get_camera_3d()
+		var right := Vector3.UP.cross(c.forward()) * -1.0
+		cam.global_position = c.global_position + right * 8.0 + Vector3.UP * 2.0 - c.forward() * 1.0
+		cam.look_at(c.global_position + Vector3.UP * 1.8)
 	if shot_i < shot_times.size() and t >= shot_times[shot_i]:
 		var img := get_viewport().get_texture().get_image()
 		img.save_png("/tmp/shots/shot_%02d.png" % shot_i)

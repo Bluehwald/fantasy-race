@@ -19,6 +19,8 @@ func _ready() -> void:
 	sounds["beep"] = _tone(660.0, 0.15, 0.3)
 	sounds["go"] = _tone(990.0, 0.4, 0.3)
 	sounds["check"] = _tone(1320.0, 0.12, 0.25)
+	sounds["pop"] = _thump(120.0, 0.35, 1.0, 0.75)
+	sounds["throw"] = _sweep(500.0, 260.0, 0.1, 0.3, 0.5)
 	sounds["fall"] = _sweep(600.0, 120.0, 0.6, 0.3)
 	for i in 10:
 		var p := AudioStreamPlayer.new()

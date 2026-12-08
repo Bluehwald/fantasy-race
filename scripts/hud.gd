@@ -11,6 +11,10 @@ var center_label: Label
 var popup_label: Label
 var help_label: Label
 var cling_bar: ProgressBar
+var stamina_bar: ProgressBar
+var stamina_label: Label
+var stamina_style: StyleBoxFlat
+var flash_t := 0.0
 
 var center_timer := 0.0
 var popup_timer := 0.0
@@ -28,13 +32,11 @@ func _ready() -> void:
 	speed_label = _label(Vector2(-28, -110), 40, HORIZONTAL_ALIGNMENT_RIGHT, Control.PRESET_BOTTOM_RIGHT)
 	center_label = _label(Vector2(0, -60), 96, HORIZONTAL_ALIGNMENT_CENTER, Control.PRESET_CENTER)
 	popup_label = _label(Vector2(0, 150), 40, HORIZONTAL_ALIGNMENT_CENTER, Control.PRESET_CENTER_TOP)
-	help_label = _label(Vector2(28, -28), 18, HORIZONTAL_ALIGNMENT_LEFT, Control.PRESET_BOTTOM_LEFT)
-	help_label.text = """W / Up / RT  accelerate      S / Down / LT  brake
-A D / arrows / stick  steer
-Space / (A)  jump  -  jump INTO a wall mid-air, then jump again to WALL KICK
-Hold left/right while kicking to pick the direction (sharp turns, no speed loss)
-Orange pads: wall-kick off them for a big boost.  Floor arrows: boost.
-T respawn   R restart   H hide help   Esc quit"""
+	help_label = _label(Vector2(28, -16), 17, HORIZONTAL_ALIGNMENT_LEFT, Control.PRESET_BOTTOM_LEFT)
+	help_label.text = """W/S go/brake   A/D steer   SHIFT sprint (stamina)   SPACE jump
+Jump into a wall, then jump again: WALL KICK (hold a direction to pick the way out)
+E: throw a burst pod, then JUMP through its burst for a blast boost
+Orange wall pads / floor arrows: boost.   T respawn   R restart   H hide   Esc quit"""
 	help_label.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
 
 	speed_bar = ProgressBar.new()
@@ -43,6 +45,18 @@ T respawn   R restart   H hide help   Esc quit"""
 	_style_bar(speed_bar, Color(0.3, 0.85, 1.0))
 	_anchor(speed_bar, Control.PRESET_BOTTOM_RIGHT, Vector2(-348, -54), Vector2(320, 22))
 	add_child(speed_bar)
+
+	stamina_bar = ProgressBar.new()
+	stamina_bar.show_percentage = false
+	stamina_bar.max_value = 1.0
+	_style_bar(stamina_bar, Color(0.4, 0.95, 0.4))
+	stamina_style = stamina_bar.get_theme_stylebox("fill") as StyleBoxFlat
+	_anchor(stamina_bar, Control.PRESET_BOTTOM_RIGHT, Vector2(-348, -24), Vector2(320, 14))
+	add_child(stamina_bar)
+	stamina_label = _label(Vector2(-356, -30), 16, HORIZONTAL_ALIGNMENT_RIGHT, Control.PRESET_BOTTOM_RIGHT)
+	stamina_label.offset_left = -560
+	stamina_label.offset_right = -356
+	stamina_label.text = "STAMINA"
 
 	cling_bar = ProgressBar.new()
 	cling_bar.show_percentage = false
@@ -128,6 +142,16 @@ func set_speed(spd: float, max_spd: float, boosting: bool) -> void:
 	speed_bar.value = clampf(absf(spd) / (max_spd * 1.5), 0.0, 1.0)
 	speed_label.add_theme_color_override("font_color", Color(1, 0.7, 0.2) if boosting else Color.WHITE)
 
+func set_stamina(v: float, exhausted: bool, sprinting: bool) -> void:
+	stamina_bar.value = v
+	var col := Color(0.4, 0.95, 0.4)
+	if exhausted:
+		col = Color(0.95, 0.3, 0.25) if fmod(flash_t, 0.5) < 0.25 else Color(0.6, 0.2, 0.2)
+	elif sprinting:
+		col = Color(1.0, 0.85, 0.3)
+	stamina_style.bg_color = col
+	stamina_label.text = "TIRED" if exhausted else ("SPRINT" if sprinting else "STAMINA")
+
 func set_cling(frac: float, boost_wall: bool) -> void:
 	cling_bar.visible = frac > 0.0
 	cling_bar.value = frac
@@ -135,6 +159,7 @@ func set_cling(frac: float, boost_wall: bool) -> void:
 		_style_bar(cling_bar, Color(1.0, 0.6, 0.15) if boost_wall else Color(0.7, 0.9, 1.0))
 
 func _process(delta: float) -> void:
+	flash_t += delta
 	if center_timer > 0.0:
 		center_timer -= delta
 		if center_timer <= 0.0:

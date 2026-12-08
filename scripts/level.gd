@@ -12,6 +12,7 @@ signal floor_boost_hit
 
 const W := 14.0      # track width
 const WALL_H := 4.5
+const OUTER_H := 8.0   # corner/outer walls are taller so blast jumps get caught (and can be kicked off)
 
 var ground_mat: ShaderMaterial
 var wall_mat: ShaderMaterial
@@ -35,7 +36,7 @@ func build() -> void:
 
 	# ---------------- A: start straight, heading -Z
 	floor_rect(-7, 7, -70, 8)
-	wall_x(-7, -70, 8, -1)          # west
+	wall_x(-7, -70, 8, -1, OUTER_H)          # west
 	wall_x(7, -70, -6, 1)           # east (opening at the south for E)
 	floor_boost(Vector3(0, 0, -36), 0.0)
 	ramp(Vector3(0, 0, -70), 0.0, W, 12.0, 2.6)
@@ -43,10 +44,10 @@ func build() -> void:
 	# ---------------- gap z -82 .. -96
 	# ---------------- B
 	floor_rect(-7, 7, -164, -96)
-	wall_x(-7, -164, -96, -1)
+	wall_x(-7, -164, -96, -1, OUTER_H)
 	wall_x(7, -150, -96, 1)
 	# ---------------- corner 1 (north wall, runs the full top edge)
-	wall_z(-164, -7, 147, -1)
+	wall_z(-164, -7, 147, -1, OUTER_H)
 	wall_pad(Vector3(0, 0, -164), Vector3(0, 0, 1))
 	# ---------------- C, heading +X
 	floor_rect(7, 52, -164, -150)
@@ -58,7 +59,7 @@ func build() -> void:
 	floor_rect(108, 147, -164, -150)
 	wall_z(-150, 108, 133, 1)
 	# ---------------- corner 2: plain wall
-	wall_x(147, -164, 8, 1)
+	wall_x(147, -164, 8, 1, OUTER_H)
 	# ---------------- D, heading +Z
 	floor_rect(133, 147, -150, -40)
 	wall_x(133, -150, -40, -1)
@@ -69,7 +70,7 @@ func build() -> void:
 	floor_rect(133, 147, -26, 8)
 	wall_x(133, -26, -6, -1)
 	# ---------------- corner 3: south wall with boost pad
-	wall_z(8, -7, 147, 1)
+	wall_z(8, -7, 147, 1, OUTER_H)
 	wall_pad(Vector3(140, 0, 8), Vector3(0, 0, -1))
 	# ---------------- E, heading -X
 	floor_rect(78, 133, -6, 8)
@@ -121,11 +122,11 @@ func floor_rect(x0: float, x1: float, z0: float, z1: float) -> void:
 	block(x0, x1, z0, z1, -3.0, 0.0, ground_mat)
 
 ## wall along Z at x. side: -1 = wall sits on the -X side of x, +1 on the +X side
-func wall_x(x: float, z0: float, z1: float, side: int) -> void:
-	block(x, x + side * 1.0, z0, z1, -3.0, WALL_H, wall_mat)
+func wall_x(x: float, z0: float, z1: float, side: int, h := WALL_H) -> void:
+	block(x, x + side * 1.0, z0, z1, -3.0, h, wall_mat)
 
-func wall_z(z: float, x0: float, x1: float, side: int) -> void:
-	block(x0, x1, z, z + side * 1.0, -3.0, WALL_H, wall_mat)
+func wall_z(z: float, x0: float, x1: float, side: int, h := WALL_H) -> void:
+	block(x0, x1, z, z + side * 1.0, -3.0, h, wall_mat)
 
 ## Glowing boost pad on a wall. normal = direction the pad faces (into the track).
 func wall_pad(center_on_wall: Vector3, normal: Vector3) -> void:

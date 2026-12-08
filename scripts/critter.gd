@@ -12,9 +12,21 @@ signal wall_kicked(boosted: bool)
 signal bonked(strength: float)
 signal boosted
 signal footstep(strength: float)
+signal exhausted
+signal blast_jumped
+
+# --- Sprint / stamina ----------------------------------------------------------
+## Normally the critter runs upright on its hind legs. Holding sprint drops it onto
+## all fours: faster, but it burns stamina. Fully draining it means a slow refill.
+@export var run_speed := 22.0           # top speed on two legs
+@export var sprint_accel_mult := 1.35
+@export var stamina_drain := 0.30       # per second while sprinting
+@export var stamina_regen := 0.30       # per second, after a short delay
+@export var stamina_regen_exhausted := 0.13
+@export var stamina_regen_delay := 0.5
 
 # --- Ground movement ---------------------------------------------------------
-@export var max_speed := 30.0
+@export var max_speed := 31.0          # top speed sprinting on all fours
 @export var boost_max_speed := 46.0
 @export var accel := 20.0          # acceleration from standstill (m/s^2)
 @export var brake_decel := 38.0
@@ -64,6 +76,11 @@ var kick_count := 0               # chained wall kicks (for fun HUD feedback)
 
 var floor_boost_cooldown := 0.0
 
+var stamina := 1.0
+var is_exhausted := false
+var sprinting := false
+var regen_wait := 0.0
+
 var visual: CritterVisual
 
 func _ready() -> void:
@@ -86,7 +103,11 @@ func forward() -> Vector3:
 	return Vector3(-sin(heading), 0.0, -cos(heading))
 
 func current_max() -> float:
-	return boost_max_speed if boost_time > 0.0 else max_speed
+	if boost_time > 0.0:
+		return boost_max_speed
+	if sprinting:
+		return max_speed
+	return run_speed * (0.9 if is_exhausted else 1.0)
 
 func is_clinging() -> bool:
 	return cling_time > 0.0
@@ -99,6 +120,9 @@ func reset_to(pos: Vector3, yaw: float) -> void:
 	cling_time = 0.0
 	boost_time = 0.0
 	steer = 0.0
+	stamina = 1.0
+	is_exhausted = false
+	sprinting = false
 	reset_physics_interpolation()
 	if visual:
 		visual.snap_to_heading()
@@ -112,7 +136,9 @@ func _physics_process(delta: float) -> void:
 	var throttle := 0.0
 	var brake := 0.0
 	var steer_raw := 0.0
+	var sprint_held := false
 	if control_enabled:
+		sprint_held = Input.is_action_pressed("sprint")
 		throttle = Input.get_action_strength("accelerate")
 		brake = Input.get_action_strength("brake")
 		steer_raw = Input.get_axis("steer_right", "steer_left")
@@ -130,6 +156,7 @@ func _physics_process(delta: float) -> void:
 	floor_boost_cooldown = max(floor_boost_cooldown - delta, 0.0)
 
 	steer = move_toward(steer, steer_raw, steer_response * delta)
+	_update_stamina(delta, sprint_held, throttle)
 
 	# ---------------------------------------------------------------- wall cling
 	if cling_time > 0.0:
@@ -154,7 +181,8 @@ func _physics_process(delta: float) -> void:
 				speed = move_toward(speed, 0.0, brake_decel * throttle * delta)
 			else:
 				var t := clampf(1.12 - speed / cur_max, 0.12, 1.0)
-				speed += accel * t * throttle * (1.6 if boost_time > 0.0 else 1.0) * delta
+				var mult := 1.6 if boost_time > 0.0 else (sprint_accel_mult if sprinting else 1.0)
+				speed += accel * t * throttle * mult * delta
 		if brake > 0.0:
 			if speed > 0.5 or not control_enabled:
 				speed = move_toward(speed, 0.0, brake_decel * brake * delta)
@@ -163,7 +191,8 @@ func _physics_process(delta: float) -> void:
 		if throttle <= 0.0 and brake <= 0.0:
 			speed = move_toward(speed, 0.0, coast_drag * delta)
 		if speed > cur_max:
-			speed = move_toward(speed, cur_max, 14.0 * delta)
+			# dropping out of a sprint/boost bleeds speed off gradually, not instantly
+			speed = move_toward(speed, cur_max, (14.0 if speed > max_speed else 6.0) * delta)
 		# steering scrubs a bit of speed at high speed: makes turns feel heavy
 		var sf := clampf(speed / max_speed, 0.0, 1.0)
 		speed -= absf(steer) * turn_scrub * speed * sf * delta
@@ -259,6 +288,49 @@ func _physics_process(delta: float) -> void:
 		air_time = 0.0
 	else:
 		air_time += delta
+
+func _update_stamina(delta: float, held: bool, throttle: float) -> void:
+	var can := held and not is_exhausted and stamina > 0.0 and throttle > 0.1 and speed > 2.0
+	if grounded or not can:
+		sprinting = can
+	# airborne: keep whatever stance we jumped with, and don't drain
+	if sprinting and grounded:
+		stamina -= stamina_drain * delta
+		regen_wait = stamina_regen_delay
+		if stamina <= 0.0:
+			stamina = 0.0
+			is_exhausted = true
+			sprinting = false
+			exhausted.emit()
+	elif not sprinting:
+		regen_wait -= delta
+		if regen_wait <= 0.0:
+			stamina += (stamina_regen_exhausted if is_exhausted else stamina_regen) * delta
+			if stamina >= 1.0:
+				stamina = 1.0
+				is_exhausted = false
+
+## Called by a burst pod when we're inside its blast.
+func hit_by_blast(center: Vector3) -> void:
+	if cling_time > 0.0:
+		return
+	var airborne := not grounded or velocity.y > 0.0
+	if airborne:
+		# Blast jump: launched up and forward with a big boost.
+		velocity.y = maxf(velocity.y, 12.0)
+		boost_time = maxf(boost_time, 1.8)
+		speed = maxf(speed + 6.0, boost_max_speed)
+		grounded = false
+		blast_jumped.emit()
+		boosted.emit()
+	else:
+		# Ran into it on foot: stumble.
+		speed *= 0.45
+		velocity.y = 6.0
+		grounded = false
+		var away := global_position - center
+		away.y = 0.0
+		bonked.emit(0.8)
 
 func _wall_kick(steer_raw: float) -> void:
 	var n := cling_normal

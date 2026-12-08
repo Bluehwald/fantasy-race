@@ -15,6 +15,10 @@ var spin := 0.0            # extra yaw flourish after a wall kick
 var ear_lag := 0.0
 var rider_lag := Vector2.ZERO
 var last_step_side := 0
+var quad := 0.0            # 0 = upright on hind legs, 1 = on all fours (sprinting)
+var lunge := 0.0
+var throw_t := 0.0
+const STAND_PITCH := 0.8
 
 var root: Node3D
 var body: Node3D
@@ -186,6 +190,9 @@ func _make_particles() -> void:
 	critter.wall_kicked.connect(_on_wall_kicked)
 	critter.bonked.connect(_on_bonked)
 
+func throw_anim() -> void:
+	throw_t = 0.35
+
 func snap_to_heading() -> void:
 	yaw = critter.heading
 	spin = 0.0
@@ -252,56 +259,91 @@ func _process(delta: float) -> void:
 	var sq := squash
 	body.scale = Vector3(1.0 - sq * 0.5, 1.0 + sq, 1.0 - sq * 0.5)
 
-	# gallop
+	# stance: upright on the hind legs normally, drops onto all fours to sprint
+	var want_quad := 1.0 if critter.sprinting else 0.0
+	if not grounded and not clinging:
+		want_quad = quad  # keep the stance we jumped with
+	if want_quad > quad + 0.5 and quad < 0.05:
+		lunge = 1.0  # the "lean forward and go" moment
+	quad = move_toward(quad, want_quad, delta * 5.0)
+	lunge = move_toward(lunge, 0.0, delta * 3.0)
+	var biped := 1.0 - quad
+	var stand := biped * STAND_PITCH - lunge * 0.25
+
 	var bob := 0.0
 	var gallop_pitch := 0.0
+	var amp := clampf(sf, 0.25, 1.0)
+	var front_swing := 0.0
+	var back_l := 0.0
+	var back_r := 0.0
 	if grounded and absf(spd) > 0.5:
 		var prev := phase
-		phase += delta * (5.0 + absf(spd) * 0.42) * signf(spd)
-		var amp := clampf(sf, 0.25, 1.0)
-		bob = absf(sin(phase)) * 0.38 * amp
-		gallop_pitch = sin(phase * 2.0) * 0.09 * amp
-		var fl := sin(phase) * 0.95 * amp
-		var bl := sin(phase + PI * 0.85) * 0.95 * amp
-		legs[0].rotation.x = fl
-		legs[1].rotation.x = sin(phase + 0.35) * 0.95 * amp
-		legs[2].rotation.x = bl
-		legs[3].rotation.x = sin(phase + PI * 0.85 + 0.35) * 0.95 * amp
-		# footsteps: when the |sin| crosses zero a pair hits the ground
+		phase += delta * (5.0 + absf(spd) * lerpf(0.55, 0.42, quad)) * signf(spd)
+		# quadruped gallop
+		var q_bob := absf(sin(phase)) * 0.38 * amp
+		var q_pitch := sin(phase * 2.0) * 0.09 * amp
+		# biped run: hind legs alternate, two footfalls per cycle
+		var b_bob := absf(sin(phase)) * 0.28 * amp
+		bob = lerpf(b_bob, q_bob, quad)
+		gallop_pitch = q_pitch * quad + sin(phase * 2.0) * 0.04 * amp * biped
+		var q_fl := sin(phase) * 0.95 * amp
+		var q_bl := sin(phase + PI * 0.85) * 0.95 * amp
+		front_swing = lerpf(0.9 + sin(phase) * 0.15 * amp, q_fl, quad)
+		back_l = lerpf(sin(phase) * 1.0 * amp, q_bl, quad)
+		back_r = lerpf(sin(phase + PI) * 1.0 * amp, sin(phase + PI * 0.85 + 0.35) * 0.95 * amp, quad)
+		legs[0].rotation.x = front_swing - stand
+		legs[1].rotation.x = lerpf(front_swing, sin(phase + 0.35) * 0.95 * amp, quad) - stand
+		legs[2].rotation.x = back_l - stand
+		legs[3].rotation.x = back_r - stand
 		if int(floor(prev / PI)) != int(floor(phase / PI)):
 			critter.footstep.emit(amp)
 	elif not grounded:
 		var tuck := 1.0 if not clinging else -0.6
-		legs[0].rotation.x = lerpf(legs[0].rotation.x, 0.9 * tuck, 1.0 - exp(-12.0 * delta))
-		legs[1].rotation.x = lerpf(legs[1].rotation.x, 0.9 * tuck, 1.0 - exp(-12.0 * delta))
-		legs[2].rotation.x = lerpf(legs[2].rotation.x, -0.9 * tuck, 1.0 - exp(-12.0 * delta))
-		legs[3].rotation.x = lerpf(legs[3].rotation.x, -0.9 * tuck, 1.0 - exp(-12.0 * delta))
+		var r := 1.0 - exp(-12.0 * delta)
+		legs[0].rotation.x = lerpf(legs[0].rotation.x, 0.9 * tuck - stand * 0.5, r)
+		legs[1].rotation.x = lerpf(legs[1].rotation.x, 0.9 * tuck - stand * 0.5, r)
+		legs[2].rotation.x = lerpf(legs[2].rotation.x, -0.9 * tuck - stand, r)
+		legs[3].rotation.x = lerpf(legs[3].rotation.x, -0.9 * tuck - stand, r)
 	else:
-		for l in legs:
-			l.rotation.x = lerpf(l.rotation.x, 0.0, 1.0 - exp(-10.0 * delta))
-		bob = sin(Time.get_ticks_msec() * 0.003) * 0.03  # idle breathing
+		var r := 1.0 - exp(-10.0 * delta)
+		legs[0].rotation.x = lerpf(legs[0].rotation.x, biped * 0.9 - stand, r)
+		legs[1].rotation.x = lerpf(legs[1].rotation.x, biped * 0.9 - stand, r)
+		legs[2].rotation.x = lerpf(legs[2].rotation.x, -stand, r)
+		legs[3].rotation.x = lerpf(legs[3].rotation.x, -stand, r)
+		var breath := 0.012 if critter.is_exhausted else 0.003
+		bob = sin(Time.get_ticks_msec() * breath) * (0.06 if critter.is_exhausted else 0.03)
 
-	body.position.y = 1.55 + bob
-	body.rotation = Vector3(pitch + gallop_pitch, 0.0, lean + spin)
+	# pivot the upright stance around the hind hips so the feet stay on the ground
+	var p_total := pitch + gallop_pitch + stand
+	var hip_y := -0.45 * cos(p_total) - 0.8 * sin(p_total)
+	var hip_z := -0.45 * sin(p_total) + 0.8 * cos(p_total)
+	body.position = Vector3(0.0, 1.55 + bob + (-0.45 - hip_y) - biped * 0.15, (0.8 - hip_z) * 0.6)
+	body.rotation = Vector3(p_total, 0.0, lean + spin)
 
 	# ears flop behind with speed and lag vertical motion
-	var ear_target := -0.25 + clampf(critter.velocity.y * 0.03, -0.5, 0.5) - sf * 0.25
+	var ear_target := -0.25 + clampf(critter.velocity.y * 0.03, -0.5, 0.5) - sf * 0.25 + stand * 0.4
 	ear_lag = lerpf(ear_lag, ear_target, 1.0 - exp(-6.0 * delta))
 	for i in ears.size():
 		ears[i].rotation.x = ear_lag + sin(phase * 2.0 + i) * 0.1 * sf
 		ears[i].rotation.y = -0.25 if i == 0 else 0.25
-	tail.rotation.x = -0.3 - sin(phase * 2.0) * 0.3 * sf
-	head.rotation.x = -gallop_pitch * 1.5 - pitch * 0.4
+	tail.rotation.x = -0.3 - sin(phase * 2.0) * 0.3 * sf - biped * 0.4
+	var droop := 0.35 if critter.is_exhausted else 0.0
+	head.rotation.x = -gallop_pitch * 1.5 - pitch * 0.4 - stand * 0.85 - droop + lunge * 0.2
 
-	# rider: lags behind the mount's motion and leans more than the critter
-	var rider_target := Vector2(lean * 1.5, -sf * 0.35 - bob * 0.4)
+	# rider: stays roughly upright, lags behind the mount and tucks in when sprinting
+	var rider_target := Vector2(lean * 1.5, -sf * lerpf(0.2, 0.55, quad) - bob * 0.4)
 	if not grounded:
 		rider_target.y = -0.15 + clampf(-critter.velocity.y * 0.02, -0.3, 0.4)
 	rider_lag = rider_lag.lerp(rider_target, 1.0 - exp(-7.0 * delta))
-	rider.rotation = Vector3(rider_lag.y, 0.0, rider_lag.x)
+	rider.rotation = Vector3(rider_lag.y - stand * 0.9, 0.0, rider_lag.x)
 	rider.position.y = 0.95 - bob * 0.25 + (0.25 if not grounded and critter.velocity.y > 2.0 else 0.0) * 0.5
-	for a in rider_arms:
-		a.rotation.x = -0.2 + sin(phase) * 0.1 * sf
+	throw_t = maxf(throw_t - delta, 0.0)
+	for i in rider_arms.size():
+		var arm_x := -0.2 + sin(phase) * 0.1 * sf
+		if i == 1 and throw_t > 0.0:
+			var tk := throw_t / 0.35
+			arm_x = lerpf(-0.2, 2.6, sin(tk * PI))  # overhead lob
+		rider_arms[i].rotation.x = arm_x
 
 	dust.emitting = grounded and absf(spd) > 7.0
 	trail.emitting = critter.boost_time > 0.0

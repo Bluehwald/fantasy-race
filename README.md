@@ -7,9 +7,11 @@ and lets you redirect all that speed by kicking off walls.
 ## Controls
 | Action | Keyboard | Gamepad |
 |---|---|---|
-| Accelerate | W / Up | RT (or X / RB) |
+| Accelerate | W / Up | RT |
 | Brake / reverse | S / Down | LT (or B) |
 | Steer | A D / Left Right | Left stick / D-pad |
+| Sprint (all fours, uses stamina) | Shift / L | X |
+| Throw burst pod | E / J | RB / LB |
 | Jump / wall kick | Space / K | A |
 | Respawn at checkpoint | T | Y |
 | Restart race | R | Back |
@@ -23,6 +25,11 @@ and lets you redirect all that speed by kicking off walls.
   You keep (slightly increase) your speed. Hold left/right while kicking to choose the direction: that's how you take
   the 90-degree corners without slowing down.
 - **Boost pads on walls (orange):** wall-kick off them for a big speed boost.
+- **Sprint & stamina:** the critter normally runs upright on its hind legs. Hold sprint and it leans forward onto all
+  fours and runs faster, draining stamina. Stamina refills after a short pause; if you drain it completely the critter is
+  out of breath: slower, can't sprint, and the bar refills much more slowly.
+- **Burst pods:** the rider lobs a seed pod ahead. It lands, blinks, and bursts just as you reach it. Be in the air when it
+  bursts for a BLAST JUMP (launch + boost); run into it on foot and you stumble.
 - **Floor boost pads:** run over them for a short boost.
 - Fall off and you respawn at the last checkpoint with a rolling start. 3 laps, lap/best times shown.
 

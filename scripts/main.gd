@@ -23,6 +23,8 @@ var best_lap := INF
 var next_cp := 1
 var last_cp := 0
 var respawning := 0.0
+var throw_cooldown := 0.0
+const THROW_COOLDOWN := 0.8
 
 func _ready() -> void:
 	_setup_input()
@@ -49,6 +51,8 @@ func _ready() -> void:
 	critter.bonked.connect(_on_bonk)
 	critter.boosted.connect(func(): sfx.play("boost", -4.0))
 	critter.wall_kicked.connect(_on_wall_kick)
+	critter.exhausted.connect(_on_exhausted)
+	critter.blast_jumped.connect(_on_blast_jump)
 
 	_restart()
 	if "--bot" in OS.get_cmdline_user_args():
@@ -57,7 +61,9 @@ func _ready() -> void:
 		add_child(bot)
 
 func _setup_input() -> void:
-	_action("accelerate", [KEY_W, KEY_UP], [JOY_BUTTON_X, JOY_BUTTON_RIGHT_SHOULDER], [[JOY_AXIS_TRIGGER_RIGHT, 1.0]])
+	_action("accelerate", [KEY_W, KEY_UP], [], [[JOY_AXIS_TRIGGER_RIGHT, 1.0]])
+	_action("sprint", [KEY_SHIFT, KEY_L], [JOY_BUTTON_X], [])
+	_action("throw", [KEY_E, KEY_J], [JOY_BUTTON_RIGHT_SHOULDER, JOY_BUTTON_LEFT_SHOULDER], [])
 	_action("brake", [KEY_S, KEY_DOWN], [JOY_BUTTON_B], [[JOY_AXIS_TRIGGER_LEFT, 1.0]])
 	_action("steer_left", [KEY_A, KEY_LEFT], [JOY_BUTTON_DPAD_LEFT], [[JOY_AXIS_LEFT_X, -1.0]])
 	_action("steer_right", [KEY_D, KEY_RIGHT], [JOY_BUTTON_DPAD_RIGHT], [[JOY_AXIS_LEFT_X, 1.0]])
@@ -122,6 +128,9 @@ func _setup_world() -> void:
 	add_child(sun)
 
 func _restart() -> void:
+	for n in get_children():
+		if n is BurstPod:
+			n.queue_free()
 	state = State.COUNTDOWN
 	countdown = 3.0
 	last_count = 4
@@ -175,6 +184,47 @@ func _on_checkpoint(idx: int) -> void:
 	else:
 		sfx.play("check", -12.0)
 
+func _throw_pod() -> void:
+	throw_cooldown = THROW_COOLDOWN
+	var pod := BurstPod.new()
+	pod.critter = critter
+	add_child(pod)
+	# Aim so the pod always lands in FLIGHT_TIME, at the spot we'll reach right
+	# around when it bursts: throw, run, jump as you reach it.
+	var f := critter.forward()
+	var spd := maxf(critter.speed, 0.0)
+	var start := critter.global_position + Vector3.UP * 3.2 + f * 0.8
+	var target := critter.global_position + f * maxf(spd * (BurstPod.FLIGHT_TIME + BurstPod.FUSE_AFTER_LANDING) - 1.0, 6.0)
+	var ground_y := critter.global_position.y
+	var q := PhysicsRayQueryParameters3D.create(target + Vector3.UP * 8.0, target + Vector3.DOWN * 12.0)
+	q.exclude = [critter.get_rid()]
+	var hit := get_world_3d().direct_space_state.intersect_ray(q)
+	if hit:
+		ground_y = hit.position.y
+	target.y = ground_y + 0.5
+	var t := BurstPod.FLIGHT_TIME
+	var v := (target - start) / t
+	v.y = (target.y - start.y + 0.5 * BurstPod.GRAVITY * t * t) / t
+	pod.global_position = start
+	pod.vel = v
+	pod.burst.connect(_on_pod_burst)
+	sfx.play("throw", -8.0)
+	critter.visual.throw_anim()
+
+func _on_pod_burst(p: Vector3) -> void:
+	sfx.play("pop", -2.0)
+	var d := critter.global_position.distance_to(p)
+	cam.shake = maxf(cam.shake, clampf(0.6 - d * 0.02, 0.0, 0.6))
+
+func _on_exhausted() -> void:
+	sfx.play("bonk", -10.0, 0.6)
+	hud.popup("OUT OF BREATH", Color(1, 0.5, 0.4))
+
+func _on_blast_jump() -> void:
+	sfx.play("kick", -2.0, 0.7)
+	hud.popup("BLAST JUMP!", Color(1, 0.55, 1))
+	cam.shake = maxf(cam.shake, 0.5)
+
 func _on_bonk(_s: float) -> void:
 	sfx.play("bonk", -4.0)
 	hud.popup("BONK!", Color(1, 0.4, 0.4))
@@ -210,6 +260,9 @@ func _process(delta: float) -> void:
 					critter.control_enabled = true
 		State.RACING:
 			race_time += delta
+			throw_cooldown -= delta
+			if Input.is_action_just_pressed("throw") and throw_cooldown <= 0.0:
+				_throw_pod()
 			if Input.is_action_just_pressed("respawn"):
 				_respawn()
 
@@ -218,5 +271,6 @@ func _process(delta: float) -> void:
 
 	hud.set_time(race_time if state != State.COUNTDOWN else 0.0, race_time - lap_start if state == State.RACING else 0.0)
 	hud.set_speed(critter.speed, critter.max_speed, critter.boost_time > 0.0)
+	hud.set_stamina(critter.stamina, critter.is_exhausted, critter.sprinting)
 	hud.set_cling(critter.cling_time / critter.wall_cling_time if critter.is_clinging() else 0.0, critter.cling_boost)
 	sfx.set_wind(absf(critter.speed) / critter.boost_max_speed)
