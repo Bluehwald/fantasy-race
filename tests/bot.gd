@@ -52,7 +52,8 @@ func _physics_process(delta: float) -> void:
 		Input.action_release("sprint")
 	if not hooked:
 		hooked = true
-		c.blast_jumped.connect(func(): events.append("t=%.2f BLAST JUMP spd->%.1f" % [t, c.speed]))
+		c.tongue_yanked.connect(func(o): events.append("t=%.2f YANKED %s spd->%.1f" % [t, o.display_name, c.speed]))
+		c.got_yanked.connect(func(): events.append("t=%.2f got yanked" % t))
 		c.exhausted.connect(func(): events.append("t=%.2f EXHAUSTED" % t))
 		c.bonked.connect(func(st: float): events.append("t=%.2f bonk %.2f spd=%.1f" % [t, st, c.speed]))
 	var p := Vector2(c.global_position.x, c.global_position.z)
@@ -72,21 +73,18 @@ func _physics_process(delta: float) -> void:
 		wi = (wi + 1) % wp.size()
 	was_clinging = c.is_clinging()
 	_set_steer(steer)
+	var was_throw := Input.is_action_pressed("throw")
 	Input.action_release("throw")
-	for z in throw_zones:
-		if p.x >= z[0] and p.x <= z[1] and p.y >= z[2] and p.y <= z[3] and t - last_throw > 1.0:
-			Input.action_press("throw")
-			last_throw = t
-			events.append("t=%.2f throw at (%.0f,%.0f) spd=%.1f" % [t, p.x, p.y, c.speed])
-	if c.grounded and jump_hold <= -0.3:
-		for n in c.get_parent().get_children():
-			if n is BurstPod and n.landed and n.bursting < 0.0:
-				var rel: Vector3 = n.global_position - c.global_position
-				var ahead := rel.dot(c.forward())
-				if ahead > 0.0 and n.fuse < 0.2:
-					_jump()
-					events.append("t=%.2f jump for pod, ahead=%.1f fuse=%.2f" % [t, ahead, n.fuse])
-
+	if not was_throw and c.tongue == Critter.Tongue.IDLE and c.tongue_cooldown <= 0.0 and c.stun_time <= 0.0:
+		for o in c.tongue_targets:
+			if o is Critter and o != c:
+				var rel: Vector3 = o.global_position - c.global_position
+				rel.y = 0.0
+				if rel.length() > 6.0 and rel.length() < 26.0 and rad_to_deg(c.forward().angle_to(rel)) < 25.0:
+					Input.action_press("throw")
+					events.append("t=%.2f tongue at %s d=%.1f" % [t, o.display_name, rel.length()])
+					break
+	if c.grounded and jump_hold <= -0.05:
 		for z in jump_zones:
 			if p.x >= z[0] and p.x <= z[1] and p.y >= z[2] and p.y <= z[3]:
 				_jump()
@@ -95,12 +93,17 @@ func _physics_process(delta: float) -> void:
 	log_t += delta
 	if log_t > 1.0:
 		log_t = 0.0
+		var m := c.get_parent()
+		var info := ""
+		for r in m.racers:
+			info += " %s:p%d" % [r.critter.display_name, r.passed]
+		print("   rank=%d%s" % [m._position_of(m.player), info])
 		print("t=%5.1f pos=(%6.1f,%5.1f,%6.1f) spd=%5.1f head=%5.0f grounded=%s boost=%.1f" % [t, c.global_position.x, c.global_position.y, c.global_position.z, c.speed, rad_to_deg(c.heading), c.grounded, c.boost_time])
 		for e in events:
 			print("   ", e)
 		events.clear()
 
-var shot_times := [1.0, 3.6, 6.2, 6.45, 12.6, 13.2]
+var shot_times := [3.2, 4.0, 4.28, 4.33, 7.7, 9.4]
 var shot_i := 0
 
 func _process(_d: float) -> void:

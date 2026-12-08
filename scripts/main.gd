@@ -1,13 +1,30 @@
 extends Node3D
-## Sets up input, world, track, critter, camera, HUD and the race loop.
+## Sets up input, world, track, critters (player + rivals), camera, HUD and the race loop.
 
 const LAPS := 3
 const KILL_Y := -14.0
+const N_RIVALS := 3
 
 enum State { COUNTDOWN, RACING, FINISHED }
 
+class Racer:
+	var critter: Critter
+	var ai: RivalAI
+	var passed := 0          # checkpoints passed in total
+	var next_cp := 1
+	var last_cp := 0
+	var lap := 1
+	var lap_start := 0.0
+	var finished := false
+	var finish_time := 0.0
+	var score := 0.0
+	var prev_pos := Vector3.ZERO
+	var pad_cool := 0.0
+
 var level: Level
-var critter: Critter
+var critter: Critter          # the player
+var player: Racer
+var racers: Array[Racer] = []
 var cam: ChaseCamera
 var sfx: Sfx
 var hud: Hud
@@ -16,15 +33,16 @@ var state := State.COUNTDOWN
 var countdown := 3.0
 var last_count := 4
 var race_time := 0.0
-var lap := 1
-var lap_start := 0.0
-var lap_times: Array[float] = []
 var best_lap := INF
-var next_cp := 1
-var last_cp := 0
-var respawning := 0.0
-var throw_cooldown := 0.0
-const THROW_COOLDOWN := 0.8
+var finish_order: Array[Racer] = []
+
+# start grid: player starts at the back so there's someone to chase
+const GRID := [Vector3(3.5, 0.2, -26), Vector3(-3.5, 0.2, -26), Vector3(3.5, 0.2, -33), Vector3(-3.5, 0.2, -33)]
+const RIVALS := [
+	{"name": "Bramble", "fur": Color(0.85, 0.45, 0.2), "belly": Color(1.0, 0.9, 0.75), "suit": Color(0.3, 0.6, 0.25), "scarf": Color(0.95, 0.85, 0.2), "skill": 0.9, "lane": -2.5, "aggr": 0.5},
+	{"name": "Plum", "fur": Color(0.55, 0.35, 0.75), "belly": Color(0.95, 0.88, 0.95), "suit": Color(0.85, 0.3, 0.45), "scarf": Color(0.3, 0.8, 0.9), "skill": 0.7, "lane": 2.5, "aggr": 0.75},
+	{"name": "Soot", "fur": Color(0.3, 0.3, 0.34), "belly": Color(0.8, 0.8, 0.75), "suit": Color(0.9, 0.55, 0.15), "scarf": Color(0.9, 0.9, 0.9), "skill": 0.55, "lane": 0.0, "aggr": 0.6},
+]
 
 func _ready() -> void:
 	_setup_input()
@@ -32,11 +50,46 @@ func _ready() -> void:
 	level = Level.new()
 	add_child(level)
 	level.build()
-	level.checkpoint_hit.connect(_on_checkpoint)
-	level.floor_boost_hit.connect(func(): critter.give_boost(critter.floor_boost_time, critter.max_speed * 1.25))
+
+	var tongue_targets: Array = []
+	tongue_targets.append_array(level.posts)
 
 	critter = Critter.new()
+	critter.is_player = true
+	critter.display_name = "You"
+	critter.collision_layer = 2
+	critter.collision_mask = 1
 	add_child(critter)
+	player = Racer.new()
+	player.critter = critter
+	racers.append(player)
+	tongue_targets.append(critter)
+
+	for i in N_RIVALS:
+		var d: Dictionary = RIVALS[i]
+		var rc := Critter.new()
+		rc.display_name = d.name
+		rc.collision_layer = 2
+		rc.collision_mask = 1
+		rc.max_speed *= lerpf(0.94, 1.0, d.skill)
+		rc.run_speed *= lerpf(0.94, 1.0, d.skill)
+		rc.colors = d
+		add_child(rc)
+		var ai := RivalAI.new()
+		ai.c = rc
+		ai.skill = d.skill
+		ai.lane = d.lane
+		ai.aggression = d.aggr
+		add_child(ai)
+		var r := Racer.new()
+		r.critter = rc
+		r.ai = ai
+		racers.append(r)
+		tongue_targets.append(rc)
+
+	for r in racers:
+		r.critter.tongue_targets = tongue_targets
+
 	sfx = Sfx.new()
 	add_child(sfx)
 	cam = ChaseCamera.new()
@@ -52,7 +105,11 @@ func _ready() -> void:
 	critter.boosted.connect(func(): sfx.play("boost", -4.0))
 	critter.wall_kicked.connect(_on_wall_kick)
 	critter.exhausted.connect(_on_exhausted)
-	critter.blast_jumped.connect(_on_blast_jump)
+	critter.tongue_fired.connect(func(): sfx.play("throw", -6.0))
+	critter.tongue_yanked.connect(_on_yank)
+	critter.tongue_latched.connect(_on_latched)
+	critter.swing_released.connect(_on_swing_released)
+	critter.got_yanked.connect(func(): hud.popup("YANKED!", Color(1, 0.4, 0.4)))
 
 	_restart()
 	if "--bot" in OS.get_cmdline_user_args():
@@ -127,107 +184,112 @@ func _setup_world() -> void:
 	sun.directional_shadow_max_distance = 160.0
 	add_child(sun)
 
+
 func _restart() -> void:
-	for n in get_children():
-		if n is BurstPod:
-			n.queue_free()
 	state = State.COUNTDOWN
 	countdown = 3.0
 	last_count = 4
 	race_time = 0.0
-	lap = 1
-	lap_start = 0.0
-	lap_times.clear()
-	next_cp = 1
-	last_cp = 0
-	var cp: Dictionary = level.checkpoints[0]
-	critter.reset_to(cp.pos, cp.yaw)
-	critter.control_enabled = false
+	finish_order.clear()
+	for i in racers.size():
+		var r := racers[i]
+		r.passed = 0
+		r.next_cp = 1
+		r.last_cp = 0
+		r.lap = 1
+		r.lap_start = 0.0
+		r.finished = false
+		var spot: Vector3 = GRID[3] if i == 0 else GRID[i - 1]
+		r.critter.reset_to(spot, 0.0)
+		r.prev_pos = spot
+		r.critter.control_enabled = false
+		if r.ai:
+			r.ai.next_cp = 1
+			r.ai.want_respawn = false
+			r.ai.race_t = 0.0
 	if cam.target == null:
 		cam.attach(critter)
 	else:
 		cam.snap()
 	hud.show_center("3", Color.WHITE)
-	hud.set_lap(lap, LAPS)
+	hud.set_lap(1, LAPS)
 
-func _respawn() -> void:
-	print("RESPAWN at cp %d from %s" % [last_cp, critter.global_position])
-	var cp: Dictionary = level.checkpoints[last_cp]
-	critter.reset_to(cp.pos, cp.yaw)
-	critter.speed = critter.max_speed * 0.5  # rolling restart keeps the flow going
-	cam.snap()
-	sfx.play("fall", -6.0)
+func _racer_of(c: Critter) -> Racer:
+	for r in racers:
+		if r.critter == c:
+			return r
+	return null
 
-func _on_checkpoint(idx: int) -> void:
-	if state != State.RACING or idx != next_cp:
+func _respawn(r: Racer) -> void:
+	var cp: Dictionary = level.checkpoints[r.last_cp]
+	var lateral := Vector3(cos(cp.yaw), 0, -sin(cp.yaw)) * (0.0 if r == player else randf_range(-3, 3))
+	r.critter.reset_to(cp.pos + lateral, cp.yaw)
+	r.prev_pos = r.critter.global_position
+	r.critter.speed = r.critter.max_speed * 0.5  # rolling restart keeps the flow going
+	if r == player:
+		print("RESPAWN at cp %d" % r.last_cp)
+		cam.snap()
+		sfx.play("fall", -6.0)
+
+func _on_checkpoint(idx: int, c: Critter) -> void:
+	var r := _racer_of(c)
+	if r == null or state == State.COUNTDOWN or r.finished or idx != r.next_cp:
 		return
-	last_cp = idx
-	next_cp = (idx + 1) % level.checkpoints.size()
-	if idx == 0:
-		var t := race_time - lap_start
-		lap_times.append(t)
-		lap_start = race_time
+	r.last_cp = idx
+	r.passed += 1
+	r.next_cp = (idx + 1) % level.checkpoints.size()
+	if r.ai:
+		r.ai.next_cp = r.next_cp
+	if idx != 0:
+		if r == player:
+			sfx.play("check", -12.0)
+		return
+	var t := race_time - r.lap_start
+	r.lap_start = race_time
+	if r.lap >= LAPS:
+		r.finished = true
+		r.finish_time = race_time
+		finish_order.append(r)
+		if r == player:
+			state = State.FINISHED
+			sfx.play("go", -4.0)
+			hud.show_center("%s PLACE!\n%s\nR to race again" % [_ordinal(finish_order.size()), Hud.fmt(race_time)], Color(1, 0.9, 0.3))
+		r.critter.control_enabled = false
+		return
+	r.lap += 1
+	if r == player:
+		print("LAP %d: %s" % [r.lap - 1, Hud.fmt(t)])
 		var is_best := t < best_lap
 		best_lap = minf(best_lap, t)
 		hud.set_last_lap(t, best_lap)
-		print("LAP %d: %s" % [lap, Hud.fmt(t)])
-		if lap >= LAPS:
-			state = State.FINISHED
-			critter.control_enabled = false
-			sfx.play("go", -4.0)
-			hud.show_center("FINISH!\n%s\nR to race again" % Hud.fmt(race_time), Color(1, 0.9, 0.3))
-		else:
-			lap += 1
-			hud.set_lap(lap, LAPS)
-			sfx.play("check", -4.0, 1.2)
-			hud.popup(("NEW BEST LAP " if is_best else "LAP ") + Hud.fmt(t), Color(0.6, 1, 0.6))
-	else:
-		sfx.play("check", -12.0)
+		hud.set_lap(r.lap, LAPS)
+		sfx.play("check", -4.0, 1.2)
+		hud.popup(("NEW BEST LAP " if is_best else "LAP ") + Hud.fmt(t), Color(0.6, 1, 0.6))
 
-func _throw_pod() -> void:
-	throw_cooldown = THROW_COOLDOWN
-	var pod := BurstPod.new()
-	pod.critter = critter
-	add_child(pod)
-	# Aim so the pod always lands in FLIGHT_TIME, at the spot we'll reach right
-	# around when it bursts: throw, run, jump as you reach it.
-	var f := critter.forward()
-	var spd := maxf(critter.speed, 0.0)
-	var start := critter.global_position + Vector3.UP * 3.2 + f * 0.8
-	var target := critter.global_position + f * maxf(spd * (BurstPod.FLIGHT_TIME + BurstPod.FUSE_AFTER_LANDING) - 1.0, 6.0)
-	var ground_y := critter.global_position.y
-	var q := PhysicsRayQueryParameters3D.create(target + Vector3.UP * 8.0, target + Vector3.DOWN * 12.0)
-	q.exclude = [critter.get_rid()]
-	var hit := get_world_3d().direct_space_state.intersect_ray(q)
-	if hit:
-		ground_y = hit.position.y
-	target.y = ground_y + 0.5
-	var t := BurstPod.FLIGHT_TIME
-	var v := (target - start) / t
-	v.y = (target.y - start.y + 0.5 * BurstPod.GRAVITY * t * t) / t
-	pod.global_position = start
-	pod.vel = v
-	pod.burst.connect(_on_pod_burst)
-	sfx.play("throw", -8.0)
-	critter.visual.throw_anim()
+func _ordinal(n: int) -> String:
+	return ["1ST", "2ND", "3RD", "4TH", "5TH"][clampi(n - 1, 0, 4)]
 
-func _on_pod_burst(p: Vector3) -> void:
-	sfx.play("pop", -2.0)
-	var d := critter.global_position.distance_to(p)
-	cam.shake = maxf(cam.shake, clampf(0.6 - d * 0.02, 0.0, 0.6))
+func _on_yank(target: Node3D) -> void:
+	sfx.play("kick", -2.0, 1.3)
+	hud.popup("YANKED %s!" % (target as Critter).display_name.to_upper(), Color(1, 0.6, 0.75))
+	cam.shake = maxf(cam.shake, 0.3)
+
+func _on_latched() -> void:
+	sfx.play("check", -8.0, 0.8)
+	hud.popup("HOLD TO SWING", Color(1, 0.6, 0.75))
+
+func _on_swing_released() -> void:
+	sfx.play("kick", -4.0, 0.8)
+	hud.popup("SLINGSHOT!", Color(1, 0.6, 0.75))
 
 func _on_exhausted() -> void:
 	sfx.play("bonk", -10.0, 0.6)
 	hud.popup("OUT OF BREATH", Color(1, 0.5, 0.4))
 
-func _on_blast_jump() -> void:
-	sfx.play("kick", -2.0, 0.7)
-	hud.popup("BLAST JUMP!", Color(1, 0.55, 1))
-	cam.shake = maxf(cam.shake, 0.5)
-
 func _on_bonk(_s: float) -> void:
 	sfx.play("bonk", -4.0)
-	hud.popup("BONK!", Color(1, 0.4, 0.4))
+	if critter.stun_time <= 0.0:
+		hud.popup("BONK!", Color(1, 0.4, 0.4))
 
 func _on_wall_kick(boosted: bool) -> void:
 	sfx.play("kick", -4.0, 1.0 + 0.08 * (critter.kick_count - 1))
@@ -235,6 +297,58 @@ func _on_wall_kick(boosted: bool) -> void:
 	if critter.kick_count > 1:
 		txt += "  x%d" % critter.kick_count
 	hud.popup(txt, Color(1, 0.7, 0.2) if boosted else Color(0.7, 0.9, 1))
+
+func _update_scores() -> void:
+	for r in racers:
+		var nxt: Vector3 = level.checkpoints[r.next_cp].pos
+		var prv: Vector3 = level.checkpoints[r.last_cp].pos
+		var seg := maxf(prv.distance_to(nxt), 1.0)
+		var frac := clampf(1.0 - r.critter.global_position.distance_to(nxt) / (seg + 30.0), 0.0, 0.99)
+		r.score = r.passed + frac
+		if r.finished:
+			r.score = 1000.0 - finish_order.find(r)
+
+func _position_of(who: Racer) -> int:
+	var pos := 1
+	for r in racers:
+		if r != who and r.score > who.score:
+			pos += 1
+	return pos
+
+func _separate_critters() -> void:
+	# light bumping so critters don't overlap; the heavier-faster one shoves
+	for i in racers.size():
+		for j in range(i + 1, racers.size()):
+			var a := racers[i].critter
+			var b := racers[j].critter
+			var d := b.global_position - a.global_position
+			if absf(d.y) > 2.0:
+				continue
+			d.y = 0.0
+			var l := d.length()
+			if l < 2.0 and l > 0.01:
+				var push := d / l * (2.0 - l) * 0.5
+				a.global_position -= push
+				b.global_position += push
+
+func _physics_process(delta: float) -> void:
+	for r in racers:
+		var c := r.critter
+		var p := c.global_position
+		# checkpoint: did we cross the next checkpoint's plane this tick?
+		var cp: Dictionary = level.checkpoints[r.next_cp]
+		var center: Vector3 = cp.center
+		var fwd := Vector3(-sin(cp.yaw), 0, -cos(cp.yaw))
+		var right := Vector3(cos(cp.yaw), 0, -sin(cp.yaw))
+		var s0 := (r.prev_pos - center).dot(fwd)
+		var s1 := (p - center).dot(fwd)
+		if s0 < 0.0 and s1 >= 0.0 and absf((p - center).dot(right)) < Level.W * 0.5 + 2.0 and p.y > center.y - 4.0 and p.y < center.y + 14.0:
+			_on_checkpoint(r.next_cp, c)
+		r.prev_pos = p
+		r.pad_cool -= delta
+		if r.pad_cool <= 0.0 and c.grounded and level.on_floor_boost(p):
+			r.pad_cool = 0.5
+			c.give_boost(c.floor_boost_time, c.max_speed * 1.25)
 
 func _process(delta: float) -> void:
 	if Input.is_action_just_pressed("quit"):
@@ -257,19 +371,24 @@ func _process(delta: float) -> void:
 					sfx.play("go", -4.0)
 					hud.show_center("GO!", Color(0.5, 1.0, 0.5), 0.8)
 					state = State.RACING
-					critter.control_enabled = true
-		State.RACING:
-			race_time += delta
-			throw_cooldown -= delta
-			if Input.is_action_just_pressed("throw") and throw_cooldown <= 0.0:
-				_throw_pod()
-			if Input.is_action_just_pressed("respawn"):
-				_respawn()
+					for r in racers:
+						r.critter.control_enabled = true
+		State.RACING, State.FINISHED:
+			race_time += delta if state == State.RACING else 0.0
+			if state == State.RACING and Input.is_action_just_pressed("respawn"):
+				_respawn(player)
 
-	if critter.global_position.y < KILL_Y and state != State.COUNTDOWN:
-		_respawn()
+	if state != State.COUNTDOWN:
+		for r in racers:
+			if r.critter.global_position.y < KILL_Y or (r.ai and r.ai.want_respawn):
+				if r.ai:
+					r.ai.want_respawn = false
+				_respawn(r)
+		_separate_critters()
 
-	hud.set_time(race_time if state != State.COUNTDOWN else 0.0, race_time - lap_start if state == State.RACING else 0.0)
+	_update_scores()
+	hud.set_position_rank(_position_of(player), racers.size())
+	hud.set_time(race_time if state != State.COUNTDOWN else 0.0, race_time - player.lap_start if state == State.RACING else 0.0)
 	hud.set_speed(critter.speed, critter.max_speed, critter.boost_time > 0.0)
 	hud.set_stamina(critter.stamina, critter.is_exhausted, critter.sprinting)
 	hud.set_cling(critter.cling_time / critter.wall_cling_time if critter.is_clinging() else 0.0, critter.cling_boost)

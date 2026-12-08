@@ -33,11 +33,15 @@ var trail: CPUParticles3D
 var puff: CPUParticles3D
 var sparks: CPUParticles3D
 
-const FUR := Color(0.18, 0.62, 0.58)
-const BELLY := Color(0.95, 0.92, 0.80)
-const HORN := Color(1.0, 0.78, 0.30)
-const RIDER_SUIT := Color(0.20, 0.30, 0.75)
-const RIDER_SCARF := Color(0.90, 0.25, 0.20)
+var FUR := Color(0.18, 0.62, 0.58)
+var BELLY := Color(0.95, 0.92, 0.80)
+var HORN := Color(1.0, 0.78, 0.30)
+var RIDER_SUIT := Color(0.20, 0.30, 0.75)
+var RIDER_SCARF := Color(0.90, 0.25, 0.20)
+
+var tongue_mesh: MeshInstance3D
+var tongue_tip_mesh: MeshInstance3D
+var stun_spin := 0.0
 
 func _ready() -> void:
 	root = Node3D.new()
@@ -106,6 +110,18 @@ func _ready() -> void:
 	_mesh(body, _box(Vector3(0.04, 0.04, 1.1)), Color(0.4, 0.25, 0.1), Vector3(0.3, 0.95, -0.55))
 
 	_make_particles()
+	tongue_mesh = MeshInstance3D.new()
+	var tb := BoxMesh.new()
+	tb.size = Vector3(0.22, 0.12, 1.0)
+	tongue_mesh.mesh = tb
+	var tmat := _mat(Color(1.0, 0.42, 0.55))
+	tongue_mesh.material_override = tmat
+	tongue_mesh.top_level = true
+	tongue_mesh.visible = false
+	add_child(tongue_mesh)
+	tongue_tip_mesh = _mesh(self, _sphere(0.35), Color(1.0, 0.35, 0.5))
+	tongue_tip_mesh.top_level = true
+	tongue_tip_mesh.visible = false
 
 func _make_particles() -> void:
 	dust = CPUParticles3D.new()
@@ -344,6 +360,25 @@ func _process(delta: float) -> void:
 			var tk := throw_t / 0.35
 			arm_x = lerpf(-0.2, 2.6, sin(tk * PI))  # overhead lob
 		rider_arms[i].rotation.x = arm_x
+
+	# tongue
+	var out := critter.tongue != Critter.Tongue.IDLE
+	tongue_mesh.visible = out
+	tongue_tip_mesh.visible = out
+	if out:
+		var a := head.global_position + root.global_basis.z * -0.6
+		var b := critter.tongue_tip
+		var tl := a.distance_to(b)
+		if tl > 0.05:
+			tongue_mesh.global_transform = Transform3D(Basis.looking_at(b - a, Vector3.UP), (a + b) * 0.5)
+			tongue_mesh.scale = Vector3(1, 1, tl)
+		tongue_tip_mesh.global_position = b
+	# spin-out when yanked
+	if critter.stun_time > 0.0:
+		stun_spin += delta * 18.0
+	else:
+		stun_spin = lerp_angle(stun_spin, 0.0, 1.0 - exp(-10.0 * delta))
+	root.rotation.y = yaw + stun_spin
 
 	dust.emitting = grounded and absf(spd) > 7.0
 	trail.emitting = critter.boost_time > 0.0

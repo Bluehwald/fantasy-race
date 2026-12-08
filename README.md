@@ -11,7 +11,7 @@ and lets you redirect all that speed by kicking off walls.
 | Brake / reverse | S / Down | LT (or B) |
 | Steer | A D / Left Right | Left stick / D-pad |
 | Sprint (all fours, uses stamina) | Shift / L | X |
-| Throw burst pod | E / J | RB / LB |
+| Tongue (hold to swing on posts) | E / J | RB / LB |
 | Jump / wall kick | Space / K | A |
 | Respawn at checkpoint | T | Y |
 | Restart race | R | Back |
@@ -28,8 +28,10 @@ and lets you redirect all that speed by kicking off walls.
 - **Sprint & stamina:** the critter normally runs upright on its hind legs. Hold sprint and it leans forward onto all
   fours and runs faster, draining stamina. Stamina refills after a short pause; if you drain it completely the critter is
   out of breath: slower, can't sprint, and the bar refills much more slowly.
-- **Burst pods:** the rider lobs a seed pod ahead. It lands, blinks, and bursts just as you reach it. Be in the air when it
-  bursts for a BLAST JUMP (launch + boost); run into it on foot and you stumble.
+- **Tongue slingshot:** lash your critter's tongue at a rival ahead: you're yanked forward with a boost and they lose
+  speed (and spin out briefly). Lash a pink-topped **tongue post** on the inside of a corner and hold the button to swing
+  round it; let go to fling out with a boost. Rivals do all of this to you too.
+- **Rivals:** three AI critters (Bramble, Plum, Soot) race you; your position is shown top right.
 - **Floor boost pads:** run over them for a short boost.
 - Fall off and you respawn at the last checkpoint with a rolling start. 3 laps, lap/best times shown.
 

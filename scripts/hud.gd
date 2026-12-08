@@ -3,6 +3,7 @@ class_name Hud
 
 var time_label: Label
 var lap_label: Label
+var pos_label: Label
 var lap_time_label: Label
 var best_label: Label
 var speed_label: Label
@@ -27,6 +28,7 @@ static func fmt(t: float) -> String:
 func _ready() -> void:
 	time_label = _label(Vector2(0, 18), 44, HORIZONTAL_ALIGNMENT_CENTER, Control.PRESET_CENTER_TOP)
 	lap_label = _label(Vector2(28, 18), 40, HORIZONTAL_ALIGNMENT_LEFT, Control.PRESET_TOP_LEFT)
+	pos_label = _label(Vector2(-28, 14), 64, HORIZONTAL_ALIGNMENT_RIGHT, Control.PRESET_TOP_RIGHT)
 	lap_time_label = _label(Vector2(28, 70), 24, HORIZONTAL_ALIGNMENT_LEFT, Control.PRESET_TOP_LEFT)
 	best_label = _label(Vector2(28, 102), 22, HORIZONTAL_ALIGNMENT_LEFT, Control.PRESET_TOP_LEFT)
 	speed_label = _label(Vector2(-28, -110), 40, HORIZONTAL_ALIGNMENT_RIGHT, Control.PRESET_BOTTOM_RIGHT)
@@ -35,7 +37,7 @@ func _ready() -> void:
 	help_label = _label(Vector2(28, -16), 17, HORIZONTAL_ALIGNMENT_LEFT, Control.PRESET_BOTTOM_LEFT)
 	help_label.text = """W/S go/brake   A/D steer   SHIFT sprint (stamina)   SPACE jump
 Jump into a wall, then jump again: WALL KICK (hold a direction to pick the way out)
-E: throw a burst pod, then JUMP through its burst for a blast boost
+E: TONGUE - lash a rival ahead to yank past them; lash a corner post and HOLD to swing
 Orange wall pads / floor arrows: boost.   T respawn   R restart   H hide   Esc quit"""
 	help_label.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
 
@@ -106,6 +108,9 @@ func _label(pos: Vector2, size: int, align: int, preset: int) -> Label:
 		Control.PRESET_BOTTOM_RIGHT:
 			l.offset_left = pos.x - w; l.offset_right = pos.x
 			l.offset_top = pos.y; l.offset_bottom = pos.y + size * 1.4
+		Control.PRESET_TOP_RIGHT:
+			l.offset_left = pos.x - w; l.offset_right = pos.x
+			l.offset_top = pos.y; l.offset_bottom = pos.y + size * 1.4
 		Control.PRESET_BOTTOM_LEFT:
 			l.offset_left = pos.x; l.offset_right = pos.x + w
 			l.offset_top = pos.y - h * 1.5; l.offset_bottom = pos.y
@@ -126,6 +131,11 @@ func popup(text: String, col: Color) -> void:
 
 func toggle_help() -> void:
 	help_label.visible = not help_label.visible
+
+func set_position_rank(p: int, total: int) -> void:
+	var suffix: String = ["st", "nd", "rd", "th"][clampi(p - 1, 0, 3)]
+	pos_label.text = "%d%s/%d" % [p, suffix, total]
+	pos_label.add_theme_color_override("font_color", Color(1, 0.85, 0.3) if p == 1 else Color.WHITE)
 
 func set_lap(l: int, total: int) -> void:
 	lap_label.text = "LAP %d/%d" % [l, total]

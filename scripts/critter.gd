@@ -13,7 +13,20 @@ signal bonked(strength: float)
 signal boosted
 signal footstep(strength: float)
 signal exhausted
-signal blast_jumped
+signal tongue_fired
+signal tongue_yanked(target: Node3D)     # we hit another critter
+signal tongue_latched                    # we grabbed a post
+signal swing_released
+signal got_yanked                        # someone's tongue hit us
+
+# --- Tongue slingshot -----------------------------------------------------------
+## Lash at a rival ahead: you're yanked forward with a boost, they lose speed.
+## Lash at a tongue post: hold the button to swing around it, release to fling out.
+@export var tongue_range := 30.0
+@export var tongue_speed := 110.0
+@export var tongue_cooldown_time := 1.1
+@export var yank_bonus := 9.0
+@export var swing_max_time := 1.6
 
 # --- Sprint / stamina ----------------------------------------------------------
 ## Normally the critter runs upright on its hind legs. Holding sprint drops it onto
@@ -59,6 +72,33 @@ var speed := 0.0
 var heading := 0.0
 var steer := 0.0                 # smoothed steering (-1..1, + = left)
 var control_enabled := false
+var is_player := false
+var display_name := "Critter"
+var colors := {}
+
+# inputs: read from the keyboard/pad for the player, written by RivalAI otherwise
+var in_throttle := 0.0
+var in_brake := 0.0
+var in_steer := 0.0
+var in_sprint := false
+var in_jump_pressed := false
+var in_jump_held := false
+var in_tongue_pressed := false
+var in_tongue_held := false
+
+var stun_time := 0.0
+
+enum Tongue { IDLE, OUT, LATCHED, BACK }
+var tongue := Tongue.IDLE
+var tongue_tip := Vector3.ZERO
+var tongue_target: Node3D
+var tongue_dir := Vector3.FORWARD
+var tongue_cooldown := 0.0
+var rope_len := 0.0
+var swing_time := 0.0
+var swing_sign := 1.0
+## Shared list of everything a tongue can hit (critters + posts). Set by main.
+var tongue_targets: Array = []
 var grounded := false
 var coyote := 0.0
 var jump_buf := 0.0
@@ -97,6 +137,11 @@ func _ready() -> void:
 	add_child(shape)
 	visual = CritterVisual.new()
 	visual.critter = self
+	if not colors.is_empty():
+		visual.FUR = colors.fur
+		visual.BELLY = colors.belly
+		visual.RIDER_SUIT = colors.suit
+		visual.RIDER_SCARF = colors.scarf
 	add_child(visual)
 
 func forward() -> Vector3:
@@ -120,6 +165,9 @@ func reset_to(pos: Vector3, yaw: float) -> void:
 	cling_time = 0.0
 	boost_time = 0.0
 	steer = 0.0
+	stun_time = 0.0
+	tongue = Tongue.IDLE
+	tongue_target = null
 	stamina = 1.0
 	is_exhausted = false
 	sprinting = false
@@ -133,21 +181,41 @@ func give_boost(duration: float, min_speed: float) -> void:
 	boosted.emit()
 
 func _physics_process(delta: float) -> void:
+	if is_player and control_enabled:
+		in_sprint = Input.is_action_pressed("sprint")
+		in_throttle = Input.get_action_strength("accelerate")
+		in_brake = Input.get_action_strength("brake")
+		in_steer = Input.get_axis("steer_right", "steer_left")
+		in_jump_pressed = Input.is_action_just_pressed("jump")
+		in_jump_held = Input.is_action_pressed("jump")
+		in_tongue_pressed = Input.is_action_just_pressed("throw")
+		in_tongue_held = Input.is_action_pressed("throw")
+	stun_time = maxf(stun_time - delta, 0.0)
 	var throttle := 0.0
 	var brake := 0.0
 	var steer_raw := 0.0
 	var sprint_held := false
-	if control_enabled:
-		sprint_held = Input.is_action_pressed("sprint")
-		throttle = Input.get_action_strength("accelerate")
-		brake = Input.get_action_strength("brake")
-		steer_raw = Input.get_axis("steer_right", "steer_left")
-		if Input.is_action_just_pressed("jump"):
+	var tongue_pressed := false
+	var tongue_held := false
+	if control_enabled and stun_time <= 0.0:
+		sprint_held = in_sprint
+		throttle = in_throttle
+		brake = in_brake
+		steer_raw = in_steer
+		if in_jump_pressed:
 			jump_buf = jump_buffer_time
-		jump_held = Input.is_action_pressed("jump")
+		jump_held = in_jump_held
+		tongue_pressed = in_tongue_pressed
+		tongue_held = in_tongue_held
 	else:
 		jump_held = false
-		brake = 0.5  # rein in the critter when we don't have control (finish line)
+		if not control_enabled:
+			brake = 0.5  # rein in the critter when we don't have control (finish line)
+	in_jump_pressed = false
+	in_tongue_pressed = false
+	tongue_cooldown = maxf(tongue_cooldown - delta, 0.0)
+	if tongue_pressed and tongue == Tongue.IDLE and tongue_cooldown <= 0.0:
+		_fire_tongue()
 
 	jump_buf = max(jump_buf - delta, 0.0)
 	coyote = max(coyote - delta, 0.0)
@@ -279,6 +347,8 @@ func _physics_process(delta: float) -> void:
 			speed *= (1.0 - lost)
 			break
 
+	_update_tongue(delta, tongue_held)
+
 	grounded = is_on_floor()
 	if grounded:
 		if not was_grounded:
@@ -310,27 +380,131 @@ func _update_stamina(delta: float, held: bool, throttle: float) -> void:
 				stamina = 1.0
 				is_exhausted = false
 
-## Called by a burst pod when we're inside its blast.
-func hit_by_blast(center: Vector3) -> void:
-	if cling_time > 0.0:
+# --- tongue -------------------------------------------------------------------
+
+func mouth_pos() -> Vector3:
+	return global_position + Vector3.UP * 2.3 + forward() * 1.6
+
+func _pick_target() -> Node3D:
+	var best: Node3D = null
+	var best_score := INF
+	var f := forward()
+	for c in tongue_targets:
+		if c == self or not is_instance_valid(c):
+			continue
+		var is_post: bool = (c as Node).is_in_group("tongue_post")
+		var rel: Vector3 = (c as Node3D).global_position - global_position
+		rel.y = 0.0
+		var d := rel.length()
+		var max_d := 24.0 if is_post else tongue_range
+		if d < 3.0 or d > max_d:
+			continue
+		var ang := rad_to_deg(f.angle_to(rel))
+		if ang > (80.0 if is_post else 40.0):
+			continue
+		var score := ang * 0.6 + d + (8.0 if is_post else 0.0)  # rivals win ties
+		if score < best_score:
+			best_score = score
+			best = c
+	return best
+
+func _fire_tongue() -> void:
+	tongue = Tongue.OUT
+	tongue_target = _pick_target()
+	tongue_tip = mouth_pos()
+	tongue_dir = forward()
+	tongue_cooldown = tongue_cooldown_time
+	tongue_fired.emit()
+
+func tongue_anchor() -> Vector3:
+	if tongue_target and is_instance_valid(tongue_target):
+		if tongue_target is Critter:
+			return tongue_target.global_position + Vector3.UP * 1.6
+		return tongue_target.global_position + Vector3.UP * 3.0
+	return tongue_tip
+
+func _update_tongue(delta: float, held: bool) -> void:
+	match tongue:
+		Tongue.OUT:
+			var goal := tongue_anchor() if tongue_target else mouth_pos() + tongue_dir * tongue_range
+			tongue_tip = tongue_tip.move_toward(goal, tongue_speed * delta)
+			if tongue_target == null:
+				if tongue_tip.distance_to(goal) < 0.5:
+					tongue = Tongue.BACK
+			elif tongue_tip.distance_to(goal) < 1.0:
+				if tongue_target is Critter:
+					_yank(tongue_target as Critter)
+				else:
+					_latch()
+		Tongue.LATCHED:
+			tongue_tip = tongue_anchor()
+			swing_time += delta
+			_swing(delta)
+			if not held or swing_time > swing_max_time or not control_enabled:
+				_release_swing()
+		Tongue.BACK:
+			tongue_tip = tongue_tip.move_toward(mouth_pos(), tongue_speed * 1.3 * delta)
+			if tongue_tip.distance_to(mouth_pos()) < 1.0:
+				tongue = Tongue.IDLE
+				tongue_target = null
+
+func _yank(other: Critter) -> void:
+	# Slingshot: steal their momentum.
+	var to := other.global_position - global_position
+	to.y = 0.0
+	if to.length() > 0.1:
+		heading = lerp_angle(heading, atan2(-to.x, -to.z), 0.35)
+	speed = minf(maxf(speed, other.speed) + yank_bonus, boost_max_speed + 6.0)
+	boost_time = maxf(boost_time, 0.9)
+	other.get_yanked(self)
+	tongue = Tongue.BACK
+	tongue_yanked.emit(other)
+	boosted.emit()
+
+func get_yanked(_by: Critter) -> void:
+	speed *= 0.55
+	stun_time = maxf(stun_time, 0.35)
+	if tongue == Tongue.LATCHED:
+		tongue = Tongue.BACK
+	got_yanked.emit()
+	bonked.emit(0.6)
+
+func _latch() -> void:
+	tongue = Tongue.LATCHED
+	swing_time = 0.0
+	var r := global_position - tongue_target.global_position
+	r.y = 0.0
+	rope_len = maxf(r.length(), 4.0)
+	# swing direction: whichever way around the post we're already heading
+	var tangent := Vector3.UP.cross(r.normalized())
+	swing_sign = 1.0 if tangent.dot(forward()) >= 0.0 else -1.0
+	speed = maxf(speed, run_speed)
+	tongue_latched.emit()
+
+func _swing(delta: float) -> void:
+	var post := tongue_target.global_position
+	var r := global_position - post
+	r.y = 0.0
+	var d := r.length()
+	if d < 0.5:
 		return
-	var airborne := not grounded or velocity.y > 0.0
-	if airborne:
-		# Blast jump: launched up and forward with a big boost.
-		velocity.y = maxf(velocity.y, 12.0)
-		boost_time = maxf(boost_time, 1.8)
-		speed = maxf(speed + 6.0, boost_max_speed)
-		grounded = false
-		blast_jumped.emit()
-		boosted.emit()
-	else:
-		# Ran into it on foot: stumble.
-		speed *= 0.45
-		velocity.y = 6.0
-		grounded = false
-		var away := global_position - center
-		away.y = 0.0
-		bonked.emit(0.8)
+	# reel in a little, and never let the rope be longer than our closest approach
+	rope_len = maxf(minf(rope_len, d) - 3.0 * delta, 4.5)
+	var rn := r / d
+	var tangent := Vector3.UP.cross(rn) * swing_sign
+	if d >= rope_len - 0.05:
+		# taut: we're on the circle, travel along it
+		var p := post + rn * rope_len
+		global_position = Vector3(p.x, global_position.y, p.z)
+		heading = atan2(-tangent.x, -tangent.z)
+		speed = minf(speed + 6.0 * delta, boost_max_speed)
+
+func _release_swing() -> void:
+	tongue = Tongue.BACK
+	boost_time = maxf(boost_time, 0.7)
+	speed = maxf(speed + 4.0, max_speed)
+	swing_released.emit()
+	boosted.emit()
 
 func _wall_kick(steer_raw: float) -> void:
 	var n := cling_normal

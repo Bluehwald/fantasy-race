@@ -7,12 +7,10 @@ class_name Level
 ##   D: south run: plateau, floor boost, pit -> corner 3: BOOST PAD wall
 ##   E: west run: floor boost, ramp, long gap -> corner 4: BOOST PAD wall back onto A
 
-signal checkpoint_hit(index: int)
-signal floor_boost_hit
 
 const W := 14.0      # track width
 const WALL_H := 4.5
-const OUTER_H := 8.0   # corner/outer walls are taller so blast jumps get caught (and can be kicked off)
+const OUTER_H := 8.0   # corner/outer walls are taller so big launches get caught (and can be kicked off)
 
 var ground_mat: ShaderMaterial
 var wall_mat: ShaderMaterial
@@ -21,6 +19,8 @@ var ramp_mat: ShaderMaterial
 
 ## index -> {pos, yaw}
 var checkpoints: Array[Dictionary] = []
+var posts: Array[Node3D] = []
+var boost_pads: Array[Transform3D] = []
 
 func build() -> void:
 	ground_mat = ShaderMaterial.new()
@@ -38,7 +38,7 @@ func build() -> void:
 	floor_rect(-7, 7, -70, 8)
 	wall_x(-7, -70, 8, -1, OUTER_H)          # west
 	wall_x(7, -70, -6, 1)           # east (opening at the south for E)
-	floor_boost(Vector3(0, 0, -36), 0.0)
+	floor_boost(Vector3(0, 0, -50), 0.0)
 	ramp(Vector3(0, 0, -70), 0.0, W, 12.0, 2.6)
 	finish_line(Vector3(0, 0, -20))
 	# ---------------- gap z -82 .. -96
@@ -82,6 +82,12 @@ func build() -> void:
 	wall_z(-6, 7, 48, -1)
 	# ---------------- corner 4: west wall pad back onto A
 	wall_pad(Vector3(-7, 0, 1), Vector3(1, 0, 0))
+
+	# ---------------- tongue posts on the inside of each corner: lash one and hold to swing round
+	tongue_post(Vector3(8.5, 0, -148.5))
+	tongue_post(Vector3(131.5, 0, -148.5))
+	tongue_post(Vector3(131.5, 0, -7.5))
+	tongue_post(Vector3(8.5, 0, -7.5))
 
 	# ---------------- checkpoints (must be hit in order; also respawn points)
 	add_checkpoint(Vector3(0, 0, -20), 0.0, Vector3(0, 0, -24))          # 0 finish
@@ -167,25 +173,16 @@ func wall_pad(center_on_wall: Vector3, normal: Vector3) -> void:
 	add_child(body)
 
 func floor_boost(center: Vector3, yaw: float) -> void:
-	var area := Area3D.new()
-	area.position = center + Vector3.UP * 0.5
-	area.rotation.y = yaw
-	var cs := CollisionShape3D.new()
-	var bs := BoxShape3D.new()
-	bs.size = Vector3(8.0, 1.5, 8.0)
-	cs.shape = bs
-	area.add_child(cs)
+	var xf := Transform3D(Basis(Vector3.UP, yaw), center)
+	boost_pads.append(xf)
 	var mi := MeshInstance3D.new()
 	var pm := PlaneMesh.new()
 	pm.size = Vector2(8.0, 8.0)
 	mi.mesh = pm
-	mi.position.y = -0.48
+	mi.transform = xf
+	mi.position.y += 0.02
 	mi.material_override = boost_mat
-	area.add_child(mi)
-	area.body_entered.connect(func(b: Node3D):
-		if b is Critter:
-			floor_boost_hit.emit())
-	add_child(area)
+	add_child(mi)
 
 ## Wedge rising along the heading `yaw` (yaw 0 = -Z), starting at `start` (floor level).
 func ramp(start: Vector3, yaw: float, width: float, length: float, height: float) -> void:
@@ -229,6 +226,39 @@ func _quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3) -> v
 	st.add_vertex(a); st.add_vertex(c); st.add_vertex(b)
 	st.add_vertex(a); st.add_vertex(d); st.add_vertex(c)
 
+func tongue_post(base: Vector3) -> void:
+	var post := Node3D.new()
+	post.add_to_group("tongue_post")
+	post.position = base
+	var pole := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 0.3; cm.bottom_radius = 0.4; cm.height = 6.0
+	pole.mesh = cm
+	pole.position.y = 3.0
+	pole.material_override = _flat(Color(0.95, 0.85, 0.3))
+	post.add_child(pole)
+	var knob := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 0.8; sm.height = 1.6
+	knob.mesh = sm
+	knob.position.y = 6.3
+	var km := StandardMaterial3D.new()
+	km.albedo_color = Color(1.0, 0.4, 0.6)
+	km.emission_enabled = true
+	km.emission = Color(1.0, 0.35, 0.55)
+	km.emission_energy_multiplier = 1.5
+	knob.material_override = km
+	post.add_child(knob)
+	var ring := MeshInstance3D.new()
+	var tm := TorusMesh.new()
+	tm.inner_radius = 0.5; tm.outer_radius = 0.75
+	ring.mesh = tm
+	ring.position.y = 3.0
+	ring.material_override = km
+	post.add_child(ring)
+	add_child(post)
+	posts.append(post)
+
 func finish_line(center: Vector3) -> void:
 	var mi := MeshInstance3D.new()
 	var pm := PlaneMesh.new()
@@ -264,20 +294,16 @@ void fragment() {
 	add_child(beam)
 
 func add_checkpoint(center: Vector3, yaw: float, respawn: Vector3) -> void:
-	var idx := checkpoints.size()
-	checkpoints.append({"pos": respawn + Vector3.UP * 0.2, "yaw": yaw})
-	var area := Area3D.new()
-	area.position = center + Vector3.UP * 4.0
-	area.rotation.y = yaw
-	var cs := CollisionShape3D.new()
-	var bs := BoxShape3D.new()
-	bs.size = Vector3(W + 2.0, 14.0, 1.5)
-	cs.shape = bs
-	area.add_child(cs)
-	area.body_entered.connect(func(b: Node3D):
-		if b is Critter:
-			checkpoint_hit.emit(idx))
-	add_child(area)
+	# Crossing is detected by main (plane test per racer), which is more reliable at speed than an Area.
+	checkpoints.append({"pos": respawn + Vector3.UP * 0.2, "yaw": yaw, "center": center})
+
+## Is `p` on a floor boost pad?
+func on_floor_boost(p: Vector3) -> bool:
+	for pad in boost_pads:
+		var local: Vector3 = (pad as Transform3D).affine_inverse() * p
+		if absf(local.x) < 4.0 and absf(local.z) < 4.0 and local.y > -0.5 and local.y < 1.5:
+			return true
+	return false
 
 func _flat(c: Color) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
